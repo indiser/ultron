@@ -26,6 +26,7 @@ from repo_tool import repo
 from text_ui import SOURCE
 from export_tool import export_doc
 from astro_dispatch import BIRTH_TOOLS, collect_birth_details, run_birth_tool
+from phone_tool import phone_task
 import re
 import json
 
@@ -94,7 +95,7 @@ LOCAL_TOOLS = {
     "read_telegram": read_telegram,
 }
 
-GATED = {"browser_click", "browser_type", "browser_fill_form", "browser_press_key", "remove_doc", "delete_file", "export_doc"}
+GATED = {"browser_click", "browser_type", "browser_fill_form", "browser_press_key", "remove_doc", "delete_file", "export_doc", "phone_task"}
 
 # Call tools mcp or local as nesessary
 async def call_tool(name: str, args: dict) -> str:
@@ -133,6 +134,8 @@ async def call_tool(name: str, args: dict) -> str:
         return await get_weather(**args)
     if name == "youtube_transcript":
         return await youtube_transcript(**args)
+    if name == "phone_task":
+        return await phone_task(**args)
     if name == "use_skill":
         return await use_skill(**args)
     if name == "export_doc":

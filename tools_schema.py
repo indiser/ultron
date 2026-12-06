@@ -709,5 +709,22 @@ TOOL_SCHEMAS = [
                 "required": []
             }
         }
-    }
+    },
+    {
+        "type": "function", 
+        "function": {
+            "name": "phone_task",
+            "description": "Do ONE task on the user's Android phone (open app, search, read screen, play video). Plain English, self-contained, all details included. Returns a short report. Never for PC actions.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "task": {
+                        "type": "string", 
+                        "description": "One task in plain English."
+                    }
+                },
+                "required": ["task"]
+            }
+        }
+    },
 ]

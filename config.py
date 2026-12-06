@@ -28,6 +28,7 @@ LOCATION_FILE = Path(__file__).parent / "location.json"
 SCHEDULES_FILE = Path(__file__).parent / "schedules.json"  # or os.path.join(..., "schedules.json") matching your config.py style
 
 VEDIC_DIR = os.environ.get("VEDIC_DIR") or str(Path(__file__).parent.parent / "vedic-astro-mcp")
+ANDROID_DIR = os.environ.get("ANDROID_MCP_DIR") or str(Path(__file__).parent.parent / "Android-mcp")
 
 EMBED_PATH = "BAAI/bge-small-en-v1.5"
 QUERY_PREFIX = "Represent this sentence for searching relevant passages: "
