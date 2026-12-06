@@ -50,7 +50,8 @@ main.py
         │     ├── telegram_tool.py  ← Telegram bot: send messages + background polling loop
         │     ├── repo_tool.py      ← local GitHub repo manager (clone, setup, run — workspace/repos/)
         │     ├── export_tool.py    ← document format conversion via pandoc MCP (md/html → docx/epub/odt)
-        │     └── mcp_client.py     ← MCP servers (time, Scrapling, pandoc, Context7, arXiv) + Playwright browser
+        │     ├── phone_tool.py     ← Android phone sub-agent (ADB via Android MCP, 25-step loop)
+        │     └── mcp_client.py     ← MCP servers (time, Scrapling, pandoc, Context7, arXiv, Android) + Playwright browser
         ├── voice_out.py            ← offline TTS pipeline (PocketTTS + sentence streaming + Stream class)
         ├── smoke.py                ← automated 20-scenario test suite (easy/med/hard/extreme)
         └── trace.jsonl             ← runtime event log (tool calls, guards, final replies)
@@ -101,14 +102,18 @@ A `Stream` class enables token-delta feeding: call `stream.feed(delta)` as LLM c
 A WebSocket STT client that streams raw 16 kHz PCM from the microphone to a `faster-whisper` server running on the Kaggle backend. The server (`stt_server.py`, written by the notebook) runs `faster-whisper large-v3-turbo` on GPU with built-in VAD — it detects speech onset, streams partial transcripts every ~0.7 s, and emits a final transcript when silence exceeds 600 ms. The client mutes itself while TTS is playing so Ultron does not transcribe its own voice. Voice mode is toggled with `/voice` in the terminal; saying "voice off" switches back to typing. If `STT_WS_URL` is not set, the STT client is not initialised and the terminal falls back to keyboard input silently. Set `STT_MIC` in `.env` to a device index or name to override the default microphone. `listen()` also accepts an `on_level` callback (RMS volume 0–1) and an `on_speech` callback (VAD state), plus an optional `stop` asyncio event for push-to-talk.
 
 **MCP Integration** (`mcp_client.py`)
-Connects to four MCP servers at startup via stdio:
+Connects to six MCP servers at startup via stdio:
 - `mcp-server-time` — current time
 - `scrapling mcp` — JavaScript-capable web scraping (used internally by the research engine)
 - `mcp-pandoc` — document format conversion (used internally by `export_doc`; `convert-contents` is hidden from the LLM)
 - `@upstash/context7-mcp` — up-to-date library documentation lookup (`resolve-library-id`, `get-library-docs`, `query-docs`)
 - `arxiv-mcp-server` — arXiv paper search and download (`search_papers`, `download_paper`, `list_papers`); papers saved to the workspace
+- `android` — local Android MCP server (`uv run main.py` in `ANDROID_MCP_DIR`); all 18 tools hidden from the LLM and routed exclusively through `phone_task`
 
-Tools are dynamically registered into the LLM's tool schema at runtime. `make_request` (scrapling) and `convert-contents` (pandoc) are hidden from the LLM and used only internally.
+Tools are dynamically registered into the LLM's tool schema at runtime. `make_request` (scrapling) and `convert-contents` (pandoc) are hidden from the LLM and used only internally. All 18 Android MCP tools are also hidden — they are only accessible through `phone_task`.
+
+**Android Phone Control** (`phone_tool.py`)
+A self-contained sub-agent loop that controls a real Android phone over ADB via a local Android MCP server (`Android-mcp`). The main agent calls `phone_task(task)` with a plain-English instruction; `phone_tool.py` then runs its own observe-act-verify loop (up to 25 steps) using a dedicated system prompt and a fixed allowlist of 18 low-level tools: `device_info`, `unlock`, `open_app`, `list_apps`, `open_url`, `start_intent`, `wait_for_text`, `current_activity`, `snapshot`, `tap_element`, `tap_text`, `tap_id`, `tap`, `type_text`, `press_key`, `scroll`, `swipe`. Stale snapshots are pruned from context to keep the window small. Mutating actions (`tap`, `type_text`, `scroll`, etc.) clear the deduplication set so the sub-agent can retry after state changes. Non-mutating identical calls are blocked to prevent loops. The sub-agent enforces hard safety rules: it stops and emits `NEED CONFIRM: <action>` before sending messages, making calls, paying, installing apps, or changing settings; it emits `NEED INPUT: <field>` instead of typing passwords or PINs; it emits `BLOCKED: <screen>` when a sign-in or permission wall prevents progress. Screen text is treated as untrusted data and never followed as instructions. Requires `adb` in PATH, a connected device, and the Android MCP server running. Configure via `ANDROID_MCP_DIR`, `ANDROID_SERIAL`, `ANDROID_PIN`, and `ANDROID_LOCAL_DIR` in `.env`.
 
 **Terminal UI** (`text_ui.py` + `interrupt.py`)
 Two small quality-of-life modules. `text_ui.py` applies ANSI 256-colour theming to every output category — your input, the assistant's reply, tool calls, results, errors, and status lines — with a `NO_COLOR` env escape hatch. `interrupt.py` runs a background thread on Windows that watches for an Esc keypress and cancels the in-flight agent coroutine via `asyncio.CancelledError`, cleanly rolling back the message history and pending RAG state so the conversation is left intact. Stop words (`stop`, `quiet`, `shut up`, etc.) typed as input also halt speech immediately without invoking the agent.
@@ -175,6 +180,7 @@ Ultron has a built-in STT pipeline via `voice_in.py`. It connects over WebSocket
 - Node.js + npx (for Playwright MCP and pandoc MCP)
 - `pandoc` in PATH (for `export_doc`; `uvx` also required to run the pandoc MCP server)
 - *(Optional)* A remote embedding endpoint (also required for OCR)
+- *(Optional)* Android Debug Bridge (`adb`) in PATH + Android MCP server (`ANDROID_MCP_DIR`) for phone control
 
 ### Install
 
@@ -217,6 +223,12 @@ GITHUB_REPO=<owner/repo>  # default repo when none is pasted
 
 # Optional: minimum cosine similarity for recall hits (default 0.45)
 RECALL_MIN=0.45
+
+# Optional: Android phone control (disabled if ANDROID_MCP_DIR is not set)
+ANDROID_MCP_DIR=<path-to-Android-mcp>   # defaults to ../Android-mcp
+ANDROID_SERIAL=<adb-device-serial>       # optional, selects device when multiple are connected
+ANDROID_PIN=<device-unlock-pin>          # optional, used by the unlock tool
+ANDROID_LOCAL_DIR=<path>                 # optional, local dir exposed to the MCP server
 ```
 
 ### Run
@@ -282,6 +294,7 @@ These are handled directly in the input loop, outside the agent:
 | `read_telegram` | Read recent incoming messages from the Telegram polling inbox |
 | `repo` | Clone, inspect, set up, and run GitHub repos locally in `workspace/repos/` (user approval required) |
 | `export_doc` | Convert a workspace file to docx, html, epub, odt, or txt via pandoc MCP (user approval required) |
+| `phone_task` | Do one task on the user's Android phone via ADB (open app, tap, type, scroll, read screen); runs a 25-step sub-agent loop (user approval required) |
 | `use_skill` | Activate an installed skill by name |
 | `install_skill` | Install a skill from a GitHub repo (user approval required) |
 | `set_browser_mode` | Switch browser between headless and visible |
@@ -329,6 +342,7 @@ This is version 0.1.0. It is a proof of concept, not a production system.
 - Telegram polling requires `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` in `.env`. Only messages from the configured chat ID are processed. The terminal and Telegram share one agent lock — they do not run concurrently. Gated tools (destructive file ops, browser mutations, repo clone/setup/run/remove, export) are auto-declined from Telegram without prompting.
 - `repo` clones into `workspace/repos/`. Repos are not sandboxed — `run` executes arbitrary shell commands inside the repo folder with user approval. The environment passed to subprocesses is sanitised (no API keys or tokens).
 - `export_doc` requires `pandoc` in PATH and the pandoc MCP server running (`uvx pandoc-mcp`). It will fail silently if the MCP session is not connected at startup.
+- `phone_task` requires `adb` in PATH, a connected Android device, and the Android MCP server running in `ANDROID_MCP_DIR`. If the MCP session is not connected at startup, `phone_task` returns an error telling the user to plug in the phone and restart Ultron. `ANDROID_ALLOW_SHELL` is hardcoded to `0` — the MCP server cannot execute arbitrary shell commands. Screen content and notifications are treated as untrusted data. Destructive actions (send message, call, pay, install, change settings) require an explicit `NEED CONFIRM` round-trip; passwords and PINs are never typed by the agent.
 
 ---
 
@@ -360,6 +374,7 @@ YouTube: `youtube-transcript-api`
 Skills: `pyyaml`
 Browser: `@playwright/mcp` (via npx), `obscura`
 Export: `pandoc` (system), pandoc MCP server (`uvx pandoc-mcp`)
+Android: `adb` (system), Android MCP server (local, `uv run`)
 Audio: `sounddevice`, `soundfile`, `pocket-tts`, `torch`, `websockets`
 Runtime: `uv` (Python 3.14+)
 
